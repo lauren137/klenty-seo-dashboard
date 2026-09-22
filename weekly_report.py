@@ -23,9 +23,10 @@ SEVERITY_EMOJI = {"high": "🔴", "medium": "🟡", "low": "🟢", "info": "🔵
 
 
 def already_posted_today() -> bool:
-    """Check via GitHub API whether a scheduled run from this workflow already
+    """Check via GitHub API whether an automated run from this workflow already
     succeeded today (UTC). Manual workflow_dispatch runs ALWAYS proceed."""
-    if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if event not in ("schedule", "repository_dispatch"):
         return False  # always allow manual triggers
     repo = os.environ.get("GITHUB_REPOSITORY")
     token = os.environ.get("GITHUB_TOKEN")

@@ -1,15 +1,18 @@
 name: Weekly SEO Slack Report
 
 on:
+  # Primary trigger: external cron (cron-job.org) POSTs to GitHub's repository_dispatch
+  # API every Tuesday 09:00 IST. Reliable to within seconds. See README for setup.
+  repository_dispatch:
+    types: [weekly-report]
+
+  # Fallback: GitHub's native scheduler — unreliable on free tier (frequent drops
+  # and multi-hour delays) but kept as a safety net. Dedup guard prevents dupes.
   schedule:
-    # Tuesday 09:00–11:45 IST window — fires every 15 min (~12 attempts).
-    # GitHub's free-tier scheduler routinely drops or delays scheduled runs;
-    # firing many times in a window dramatically improves the odds that at least
-    # one fires close to the target time. The Python dedup guard ensures only
-    # the first successful run actually posts to Slack — the rest exit silently.
     - cron: "*/15 3-5 * * 2"   # 03:30–05:45 UTC = 09:00–11:15 IST
-    - cron: "0 6 * * 2"        # 06:00 UTC = 11:30 IST (final safety net)
-  workflow_dispatch:  # Manual "Run workflow" button in the Actions tab
+    - cron: "0 6 * * 2"        # 06:00 UTC = 11:30 IST
+
+  workflow_dispatch:  # Manual "Run workflow" button
 
 permissions:
   contents: write  # required for the keepalive empty-commit push
