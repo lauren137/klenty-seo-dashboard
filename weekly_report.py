@@ -9,7 +9,7 @@ import json
 import os
 import sys
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 # Reuse the existing dashboard modules
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,19 +22,27 @@ SEED_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed_urls.
 SEVERITY_EMOJI = {"high": "🔴", "medium": "🟡", "low": "🟢", "info": "🔵"}
 
 
-def already_posted_today() -> bool:
-    """Check via GitHub API whether an automated run from this workflow already
-    succeeded today (UTC). Manual workflow_dispatch runs ALWAYS proceed."""
-    event = os.environ.get("GITHUB_EVENT_NAME")
-    if event not in ("schedule", "repository_dispatch"):
-        return False  # always allow manual triggers
+def already_posted_this_week() -> bool:
+    """Return True if this workflow already posted the report this week.
+
+    Checks every earlier successful run of this workflow since Monday 00:00 UTC,
+    whatever started it (GitHub schedule, cron-job.org repository_dispatch, or a
+    workflow_dispatch / "Run workflow" click). GitHub's scheduler often fires
+    many hours late, so a per-day check let late runs post a second time.
+
+    To force a re-post on purpose, set the env var FORCE_POST=1.
+    """
+    if os.environ.get("FORCE_POST") == "1":
+        return False
     repo = os.environ.get("GITHUB_REPOSITORY")
     token = os.environ.get("GITHUB_TOKEN")
     wf_name = os.environ.get("GITHUB_WORKFLOW_ID", "")
     if not (repo and token):
-        return False
-    today_utc = date.today()
-    url = f"https://api.github.com/repos/{repo}/actions/runs?per_page=30&event=schedule"
+        return False  # running locally, not in GitHub Actions
+    now = datetime.now(timezone.utc)
+    week_start = (now - timedelta(days=now.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    url = f"https://api.github.com/repos/{repo}/actions/runs?per_page=100"
     try:
         req = urllib.request.Request(url, headers={
             "Authorization": f"Bearer {token}",
@@ -55,11 +63,12 @@ def already_posted_today() -> bool:
         if run.get("status") != "completed" or run.get("conclusion") != "success":
             continue
         try:
-            ran_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).date()
+            ran_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
         except Exception:
             continue
-        if ran_at == today_utc:
-            print(f"Already posted today (run #{run.get('run_number')} at {run['created_at']}). Skipping.")
+        if ran_at >= week_start:
+            print(f"Already posted this week (run #{run.get('run_number')}, "
+                  f"{run.get('event')}, at {run['created_at']}). Skipping.")
             return True
     return False
 
@@ -397,7 +406,7 @@ def post_to_slack(blocks: list[dict]):
 # ---------------- Main ----------------
 
 def main():
-    if already_posted_today():
+    if already_posted_this_week():
         return
 
     today = date.today()
