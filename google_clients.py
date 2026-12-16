@@ -389,6 +389,68 @@ def gsc_page_trend(page: str, start: str, end: str) -> list[dict]:
     } for r in resp.get("rows", [])]
 
 
+# ---------- GSC · Generative AI (AI Overviews + AI Mode) ----------
+# Google added `scope: "generativeAi"` to the Search Analytics API on 9 Dec 2026.
+# It returns clicks / impressions / CTR from AI Overviews + AI Mode (combined).
+# Supported dimensions: page, country, device, date (no query, no position).
+# Data starts 18 May 2026.
+
+GSC_AI_DATA_START = "2026-05-18"
+
+
+def _gsc_ai_query(body: dict) -> list[dict]:
+    """Run a Search Analytics query restricted to Google's generative AI features."""
+    svc = build("searchconsole", "v1", credentials=get_credentials(), cache_discovery=False)
+    body = {**body, "scope": "generativeAi", "type": body.get("type", "web")}
+    if body.get("startDate", GSC_AI_DATA_START) < GSC_AI_DATA_START:
+        body["startDate"] = GSC_AI_DATA_START
+    if body["startDate"] > body.get("endDate", body["startDate"]):
+        return []
+    resp = svc.searchanalytics().query(siteUrl=GSC_SITE_URL, body=body).execute()
+    return resp.get("rows", [])
+
+
+def _ai_row(r: dict) -> dict:
+    return {
+        "clicks": int(r.get("clicks", 0)),
+        "impressions": int(r.get("impressions", 0)),
+        "ctr": float(r.get("ctr", 0)) * 100,
+    }
+
+
+def gsc_ai_overview(start: str, end: str) -> dict:
+    """Site-wide clicks / impressions / CTR from AI Overviews + AI Mode."""
+    rows = _gsc_ai_query({"startDate": start, "endDate": end, "dimensions": []})
+    return _ai_row(rows[0]) if rows else {"clicks": 0, "impressions": 0, "ctr": 0.0}
+
+
+def gsc_ai_daily(start: str, end: str) -> list[dict]:
+    """Daily site-wide AI Overviews + AI Mode totals."""
+    rows = _gsc_ai_query({"startDate": start, "endDate": end,
+                          "dimensions": ["date"], "rowLimit": 1000})
+    return sorted(({"date": r["keys"][0], **_ai_row(r)} for r in rows), key=lambda x: x["date"])
+
+
+def gsc_ai_pages(start: str, end: str, limit: int = 1000) -> dict[str, dict]:
+    """Per-page AI Overviews + AI Mode metrics. Returns {path: {clicks, impressions, ctr}}."""
+    rows = _gsc_ai_query({"startDate": start, "endDate": end,
+                          "dimensions": ["page"], "rowLimit": limit})
+    by_page: dict[str, dict] = {}
+    for r in rows:
+        path = urlparse(r["keys"][0]).path or "/"
+        if not path.endswith("/"):
+            path += "/"
+        m = _ai_row(r)
+        if path in by_page:  # same path on www / non-www / with query string
+            by_page[path]["clicks"] += m["clicks"]
+            by_page[path]["impressions"] += m["impressions"]
+            imp = by_page[path]["impressions"]
+            by_page[path]["ctr"] = (by_page[path]["clicks"] / imp * 100) if imp else 0.0
+        else:
+            by_page[path] = m
+    return by_page
+
+
 # ---------- GA4 ----------
 
 def _ga4_client():

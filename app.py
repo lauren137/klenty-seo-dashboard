@@ -159,6 +159,16 @@ def fetch_llm_all_klenty(start: str, end: str):
     return gc.ga4_llm_traffic_by_page(sitemap_paths, start, end)
 
 
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_ai_search(start: str, end: str):
+    """Google AI Search (AI Overviews + AI Mode) from the GSC API generativeAi scope."""
+    return {
+        "overview": gc.gsc_ai_overview(start, end),
+        "daily": gc.gsc_ai_daily(start, end),
+        "pages": gc.gsc_ai_pages(start, end),
+    }
+
+
 @st.cache_data(ttl=24 * 3600, show_spinner=False)
 def fetch_sitemap_urls_cached() -> list[str]:
     return gc.fetch_sitemap_urls()
@@ -491,11 +501,12 @@ col, asc = sort_map[sort_col]
 df = df.sort_values(col, ascending=asc, na_position="last")
 
 # ---------------- Tabs: Tracked URLs vs All Klenty URLs ----------------
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     f"📌 Tracked Clusters ({len(all_urls)})",
     "🌐 All Klenty URLs",
     "🤖 LLM Traffic · Tracked",
     "🤖 LLM Traffic · All Klenty",
+    "✨ Google AI Search",
 ])
 
 with tab1:
@@ -1777,6 +1788,123 @@ with tab4:
         f"Showing LLM citations for all {len(sitemap_paths)} URLs in Klenty's sitemaps. "
         "Same detection logic as Tab 3: GA4 sessionSource matching ChatGPT, Perplexity, Claude, Gemini hosts."
     )
+
+
+with tab5:
+    st.markdown('<div class="section-title">Google AI Search · AI Overviews + AI Mode (site-wide)</div>',
+                unsafe_allow_html=True)
+
+    if end < gc.GSC_AI_DATA_START:
+        st.info("Google AI Search data starts on 18 May 2026. Pick a later date range.")
+    else:
+        try:
+            with st.spinner("Loading Google AI Search data..."):
+                ai_now = fetch_ai_search(start, end)
+                ai_prev = fetch_ai_search(p_start, p_end)
+        except Exception as e:
+            ai_now = None
+            st.error(f"Couldn't load Google AI Search data from Search Console: {e}")
+
+        if ai_now is not None:
+            ao_ai, po_ai = ai_now["overview"], ai_prev["overview"]
+            share_ai = (ao_ai["impressions"] / g["impressions"] * 100) if g.get("impressions") else 0
+            prev_share_ai = (po_ai["impressions"] / pg["impressions"] * 100) if pg.get("impressions") else 0
+
+            if start < gc.GSC_AI_DATA_START:
+                st.caption("Data starts on 18 May 2026, so earlier days in this range are empty.")
+
+            ac1, ac2, ac3, ac4 = st.columns(4)
+            ac1.markdown(card("AI Impressions", f"{ao_ai['impressions']:,}",
+                              delta_str(ao_ai["impressions"], po_ai["impressions"])), unsafe_allow_html=True)
+            ac2.markdown(card("AI Clicks", f"{ao_ai['clicks']:,}",
+                              delta_str(ao_ai["clicks"], po_ai["clicks"])), unsafe_allow_html=True)
+            ac3.markdown(card("AI CTR", f"{ao_ai['ctr']:.2f}%",
+                              delta_str(ao_ai["ctr"], po_ai["ctr"])), unsafe_allow_html=True)
+            ac4.markdown(card("Share of Google Impressions", f"{share_ai:.1f}%",
+                              delta_str(share_ai, prev_share_ai)), unsafe_allow_html=True)
+
+            # ---- Daily trend ----
+            daily_ai = pd.DataFrame(ai_now["daily"])
+            if not daily_ai.empty:
+                st.markdown('<div class="section-title" style="margin-top:1.5rem;">Daily trend</div>',
+                            unsafe_allow_html=True)
+                fig_ai = go.Figure()
+                fig_ai.add_trace(go.Scatter(
+                    x=daily_ai["date"], y=daily_ai["impressions"], name="AI Impressions",
+                    mode="lines", line=dict(color="#14A37F", width=3),
+                    fill="tozeroy", fillcolor="rgba(20, 163, 127, 0.05)",
+                ))
+                fig_ai.add_trace(go.Scatter(
+                    x=daily_ai["date"], y=daily_ai["clicks"], name="AI Clicks",
+                    mode="lines+markers", line=dict(color="#796EFF", width=2),
+                    marker=dict(size=5), yaxis="y2",
+                ))
+                fig_ai.update_layout(
+                    height=360, margin=dict(l=20, r=20, t=20, b=20),
+                    plot_bgcolor="white", paper_bgcolor="white",
+                    legend=dict(orientation="h", y=1.1),
+                    yaxis=dict(title="Impressions", gridcolor="#EDEDED", zeroline=False),
+                    yaxis2=dict(title="Clicks", overlaying="y", side="right", showgrid=False, zeroline=False),
+                    xaxis=dict(showgrid=False),
+                )
+                st.plotly_chart(fig_ai, width="stretch")
+
+            # ---- Pages table ----
+            st.markdown('<div class="section-title" style="margin-top:1rem;">Pages in AI Overviews / AI Mode</div>',
+                        unsafe_allow_html=True)
+            prev_pages_ai = ai_prev["pages"]
+            tracked_set = set(all_urls)
+            rows_ai = []
+            for path, m in ai_now["pages"].items():
+                prev_clicks = prev_pages_ai.get(path, {}).get("clicks", 0)
+                rows_ai.append({
+                    "URL": path,
+                    "Tracked": "✓" if path in tracked_set else "",
+                    "AI Impressions": m["impressions"],
+                    "AI Clicks": m["clicks"],
+                    "AI CTR %": round(m["ctr"], 2),
+                    "Clicks vs prior": m["clicks"] - prev_clicks,
+                })
+            df_ai = pd.DataFrame(rows_ai, columns=["URL", "Tracked", "AI Impressions", "AI Clicks",
+                                                   "AI CTR %", "Clicks vs prior"])
+
+            fa1, fa2 = st.columns([2, 3])
+            with fa1:
+                ai_filter = st.radio("Show", ["All pages", "Tracked URLs only"], horizontal=True,
+                                     key="ai_filter", label_visibility="collapsed")
+            with fa2:
+                ai_search = st.text_input("Search URLs", placeholder="filter URLs...",
+                                          key="ai_search", label_visibility="collapsed")
+            if ai_filter == "Tracked URLs only":
+                df_ai = df_ai[df_ai["Tracked"] == "✓"]
+            if ai_search:
+                df_ai = df_ai[df_ai["URL"].str.contains(ai_search, case=False, na=False)]
+            df_ai = df_ai.sort_values(["AI Clicks", "AI Impressions"], ascending=False)
+
+            tracked_in_ai = sum(1 for u in all_urls if ai_now["pages"].get(u, {}).get("impressions", 0) > 0)
+            st.markdown(
+                f"<div style='color:#6F7782; font-size:0.85rem; margin-bottom:0.5rem;'>"
+                f"<b style='color:#1E1F21'>{len(ai_now['pages']):,}</b> pages appeared in AI answers · "
+                f"<b style='color:#1E1F21'>{tracked_in_ai}</b> of {len(all_urls)} tracked URLs"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+            if df_ai.empty:
+                st.info("No pages match the current filter.")
+            else:
+                st.dataframe(df_ai, width="stretch", hide_index=True, height=520)
+                st.download_button(
+                    "⬇ Export Google AI Search pages as CSV",
+                    df_ai.to_csv(index=False).encode(),
+                    file_name=f"klenty-google-ai-search-{start}-to-{end}.csv",
+                    mime="text/csv",
+                )
+
+            st.caption(
+                "Source: Search Console API (generativeAi scope). AI Overviews and AI Mode are counted together. "
+                "No query or position data. Not linked to GA4 sessions. ~2-day data lag."
+            )
 
 
 st.markdown(

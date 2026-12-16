@@ -313,6 +313,55 @@ def build_llm_blocks(llm_overview: dict, prior_llm_overview: dict,
     return blocks
 
 
+def build_ai_search_blocks(ai: dict, prior_ai: dict, ai_pages: dict, prior_ai_pages: dict,
+                           site_gsc: dict, tracked_urls: list[str]) -> list[dict]:
+    """Slack blocks for Google AI Search (AI Overviews + AI Mode) from the Search Console API."""
+    if not ai.get("impressions") and not prior_ai.get("impressions"):
+        return []
+
+    def delta(c, p):
+        if not p:
+            return ""
+        d = (c - p) / p * 100
+        return f"  {'🔺' if d > 0 else '🔻'} {abs(d):.1f}%"
+
+    def pp(c, p):
+        if not prior_ai.get("impressions"):
+            return ""
+        d = c - p
+        return f"  {'🔺' if d > 0 else '🔻'} {abs(d):.2f} pts" if abs(d) >= 0.01 else ""
+
+    share = (ai["impressions"] / site_gsc["impressions"] * 100) if site_gsc.get("impressions") else 0
+    blocks = [
+        {"type": "header", "text": {"type": "plain_text", "text": "✨ Google AI Search (AI Overviews + AI Mode)"}},
+        {"type": "section", "fields": [
+            {"type": "mrkdwn", "text": f"*AI Impressions*\n{ai['impressions']:,}{delta(ai['impressions'], prior_ai.get('impressions', 0))}"},
+            {"type": "mrkdwn", "text": f"*AI Clicks*\n{ai['clicks']:,}{delta(ai['clicks'], prior_ai.get('clicks', 0))}"},
+            {"type": "mrkdwn", "text": f"*AI CTR*\n{ai['ctr']:.2f}%{pp(ai['ctr'], prior_ai.get('ctr', 0))}"},
+            {"type": "mrkdwn", "text": f"*Share of Google impressions*\n{share:.1f}%"},
+        ]},
+    ]
+
+    ranked = sorted(ai_pages.items(), key=lambda kv: (-kv[1]["clicks"], -kv[1]["impressions"]))[:5]
+    if ranked:
+        lines = []
+        for i, (path, m) in enumerate(ranked, 1):
+            prev = prior_ai_pages.get(path, {}).get("clicks", 0)
+            d = m["clicks"] - prev
+            move = f" ({'+' if d >= 0 else ''}{d} WoW)" if prev or d else ""
+            lines.append(f"{i}. `{path}` — *{m['clicks']:,} clicks*{move}, "
+                         f"{m['impressions']:,} impr, {m['ctr']:.1f}% CTR")
+        blocks.append({"type": "section", "text": {"type": "mrkdwn",
+                       "text": "*Top pages in AI answers*\n" + "\n".join(lines)}})
+
+    tracked_in_ai = [u for u in tracked_urls if ai_pages.get(u, {}).get("impressions", 0) > 0]
+    blocks.append({"type": "section", "text": {"type": "mrkdwn",
+                   "text": f"*Tracked URLs:* {len(tracked_in_ai)} of {len(tracked_urls)} appeared in AI Overviews / AI Mode this week."}})
+    blocks.append({"type": "context", "elements": [{"type": "mrkdwn",
+                   "text": "Source: Search Console API (generativeAi scope). AI Overviews and AI Mode are counted together; no query-level data."}]})
+    return blocks
+
+
 def build_blocks(period_label: str, prior_label: str, overview: dict, prior_ov: dict,
                  movers: list[dict], fix_groups: dict, deep_link: str | None) -> list[dict]:
     g = overview["gsc"]; pg = prior_ov["gsc"]
@@ -457,6 +506,18 @@ def main():
     prior_llm_overview = gc.ga4_llm_overview(p_start, p_end)
     llm_per_page = gc.ga4_llm_traffic_by_page(urls, start, end)
 
+    # Google AI Search (AI Overviews + AI Mode) — never let this break the report
+    print("Fetching Google AI Search (generativeAi scope)...")
+    ai_blocks: list[dict] = []
+    try:
+        ai_blocks = build_ai_search_blocks(
+            gc.gsc_ai_overview(start, end), gc.gsc_ai_overview(p_start, p_end),
+            gc.gsc_ai_pages(start, end), gc.gsc_ai_pages(p_start, p_end),
+            overview["gsc"], urls,
+        )
+    except Exception as e:
+        print(f"Google AI Search section skipped: {e}")
+
     # Build per-URL records + diagnoses
     movers = []
     fix_groups: dict[str, dict] = {}
@@ -487,15 +548,17 @@ def main():
 
     blocks = build_blocks(period_label, prior_label, overview, prior_ov, movers, fix_groups_sorted, DASHBOARD_URL)
 
-    # Insert LLM section before the footer context block (last block if dashboard link exists)
+    # Insert Google AI Search + LLM sections before the footer (dashboard link) block
     llm_blocks = build_llm_blocks(llm_overview, prior_llm_overview, llm_per_page)
-    if llm_blocks:
+    if ai_blocks or llm_blocks:
         # Pop the existing footer (dashboard link) if present so we can re-append it last
         footer = None
         if DASHBOARD_URL and blocks and blocks[-1].get("type") == "context":
             footer = blocks.pop()
-        blocks.append({"type": "divider"})
-        blocks.extend(llm_blocks)
+        for section in (ai_blocks, llm_blocks):
+            if section:
+                blocks.append({"type": "divider"})
+                blocks.extend(section)
         if footer:
             blocks.append(footer)
 
