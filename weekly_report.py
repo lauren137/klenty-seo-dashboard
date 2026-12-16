@@ -1,4 +1,4 @@
-"""Weekly Slack SEO report — runs from GitHub Actions every Tuesday 9am IST.
+"""Weekly Slack SEO report — runs from GitHub Actions every Tuesday 9am IST (once per week).
 
 Covers the previous Monday → Sunday window. Compares against the week before.
 Posts a formatted summary to Slack via incoming webhook.
@@ -20,6 +20,22 @@ SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "")
 SEED_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed_urls.json")
 
 SEVERITY_EMOJI = {"high": "🔴", "medium": "🟡", "low": "🟢", "info": "🔵"}
+
+
+def in_posting_window() -> bool:
+    """Only post on Tuesday between 09:00 and 11:59 IST.
+
+    Late GitHub scheduler runs (sometimes 15+ hours behind) are skipped instead
+    of posting on Tuesday night or Wednesday. Runs outside GitHub Actions
+    (local testing) and FORCE_POST=1 always proceed.
+    """
+    if os.environ.get("FORCE_POST") == "1" or not os.environ.get("GITHUB_ACTIONS"):
+        return True
+    ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+    ok = ist.weekday() == 1 and 9 <= ist.hour < 12
+    if not ok:
+        print(f"Outside posting window (now {ist:%a %H:%M} IST; posts Tue 09:00-11:59 IST). Skipping.")
+    return ok
 
 
 def already_posted_this_week() -> bool:
@@ -66,7 +82,10 @@ def already_posted_this_week() -> bool:
             ran_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
         except Exception:
             continue
-        if ran_at >= week_start:
+        ran_ist = ran_at + timedelta(hours=5, minutes=30)
+        # Only runs that started inside this week's Tuesday 09:00-11:59 IST window
+        # can have posted; runs skipped for being outside the window don't count.
+        if ran_at >= week_start and ran_ist.weekday() == 1 and 9 <= ran_ist.hour < 12:
             print(f"Already posted this week (run #{run.get('run_number')}, "
                   f"{run.get('event')}, at {run['created_at']}). Skipping.")
             return True
@@ -406,7 +425,7 @@ def post_to_slack(blocks: list[dict]):
 # ---------------- Main ----------------
 
 def main():
-    if already_posted_this_week():
+    if not in_posting_window() or already_posted_this_week():
         return
 
     today = date.today()
